@@ -1,0 +1,6 @@
+cryptography
+customtkinter
+Pillow
+fastapi
+uvicorn
+python-multipart

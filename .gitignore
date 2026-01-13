@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
+
+# Next.js
+.next/
+out/
+build/
+dist/
+
+# Project Specific
+temp_uploads/
+secret.txt
+backend_error.log
+*.enc
+*.decrypted
+
+# System
+thumbs.db
+.DS_Store

@@ -51,7 +51,9 @@ async def encrypt_file(
     file: UploadFile = File(...),
     public_key_file: UploadFile = File(None), # Optional, uses default if None
     signing_key_file: UploadFile = File(None), # Optional
-    signing_password: str = Form(None)
+    signing_password: str = Form(None),
+    algorithm: str = Form("AES"), # AES or CHACHA20
+    compression: str = Form("LZMA") # LZMA, ZLIB, NONE
 ):
     try:
         # Save uploaded file
@@ -91,7 +93,13 @@ async def encrypt_file(
 
         # Encrypt
         data = read_file_bytes(file_path)
-        encrypted_data = cipher.encrypt_data(data, pub_key, sender_private_key=priv_key)
+        encrypted_data = cipher.encrypt_data(
+            data, 
+            pub_key, 
+            sender_private_key=priv_key,
+            algorithm=algorithm,
+            compression=compression
+        )
         
         out_path = file_path + ".enc"
         write_file_bytes(out_path, encrypted_data)
@@ -158,7 +166,8 @@ async def decrypt_file(
 @app.post("/stego/hide")
 async def hide_stego(
     image: UploadFile = File(...),
-    message: str = Form(...),
+    message: str = Form(None),
+    secret_file: UploadFile = File(None),
     password: str = Form(None)
 ):
     try:
@@ -168,8 +177,23 @@ async def hide_stego(
             shutil.copyfileobj(image.file, buffer)
             
         # Hide Data
-        # hide_data(path, message, password, output_path=None) -> returns output_path
-        output_path = stego.hide_data(file_path, message, password)
+        if secret_file:
+             # Save secret file temp
+             sf_path = os.path.join(TEMP_DIR, secret_file.filename)
+             with open(sf_path, "wb") as buffer:
+                 shutil.copyfileobj(secret_file.file, buffer)
+             
+             # Read bytes
+             with open(sf_path, "rb") as f:
+                 file_bytes = f.read()
+             
+             # Hide (filename, bytes)
+             secret_data = (secret_file.filename, file_bytes)
+             output_path = stego.hide_data(file_path, secret_data, password, is_file=True)
+        elif message:
+             output_path = stego.hide_data(file_path, message, password, is_file=False)
+        else:
+             raise HTTPException(status_code=400, detail="Either message or secret_file must be provided")
         
         return FileResponse(output_path, filename=f"stego_{image.filename}")
     except Exception as e:
@@ -189,8 +213,20 @@ async def reveal_stego(
             shutil.copyfileobj(image.file, buffer)
             
         # Reveal Data
-        msg = stego.reveal_data(file_path, password)
-        return {"status": "success", "message": msg}
+        result = stego.reveal_data(file_path, password)
+        
+        if result["type"] == "file":
+             # We need to return a file download
+             # Save to temp
+             out_filename = "revealed_" + result["filename"]
+             out_path = os.path.join(TEMP_DIR, out_filename)
+             with open(out_path, "wb") as f:
+                 f.write(result["data"])
+             return FileResponse(out_path, filename=out_filename)
+        elif result["type"] == "text":
+             return {"status": "success", "message": result["message"]}
+        else:
+             return {"status": "error", "message": result["message"]}
     except Exception as e:
         import traceback
         traceback.print_exc()

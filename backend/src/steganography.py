@@ -19,28 +19,40 @@ class Steganography:
         )
         return base64.urlsafe_b64encode(kdf.derive(password.encode()))
 
-    def hide_data(self, cover_image_path, secret_message, password=None, output_image_path=None):
+    def hide_data(self, cover_image_path, secret_data, password=None, output_image_path=None, is_file=False):
         """
-        Embeds secret_message (str) into cover image.
-        If password provided, encrypts message first.
+        Embeds secret_data (str key or bytes) into cover image.
+        If is_file is True, secret_data must be bytes.
+        Structure: [Len(4)] [Type(1)] [Data...]
+        Type: 0 = Text, 1 = File (followed by FilenameLen(2) + Filename + FileBytes)
         """
         if not os.path.exists(cover_image_path):
             raise FileNotFoundError(f"Cover image not found: {cover_image_path}")
 
         # Prepare Data
-        data_bytes = secret_message.encode('utf-8')
+        if is_file:
+            # secret_data is already bytes tuple (filename, bytes) or just bytes?
+            # Let's assume input secret_data is tuple (filename_str, file_bytes)
+            filename, file_bytes = secret_data
+            fname_bytes = filename.encode('utf-8')
+            fname_len = len(fname_bytes).to_bytes(2, byteorder='big')
+            # Type 1 payload: [FnameLen(2)] [Fname] [FileBytes]
+            payload = b'\x01' + fname_len + fname_bytes + file_bytes
+        else:
+            # Text mode
+            data_bytes = secret_data.encode('utf-8')
+            # Type 0 payload: [Type(1)] [TextBytes]
+            payload = b'\x00' + data_bytes
 
         if password:
             salt = os.urandom(16)
             key = self._get_key(password, salt)
             f = Fernet(key)
             # data structure: [SALT(16)][ENCRYPTED_DATA]
-            encrypted = f.encrypt(data_bytes)
+            encrypted = f.encrypt(payload)
             final_payload = salt + encrypted
-            # Add a flag to indicate encryption? 
-            # Ideally we just assume if password is provided to reveal, we try to decrypt.
         else:
-            final_payload = data_bytes
+            final_payload = payload
 
         # Standard LSB Encoding
         image = Image.open(cover_image_path).convert('RGB')
@@ -139,11 +151,36 @@ class Steganography:
                 key = self._get_key(password, salt)
                 f = Fernet(key)
                 decrypted = f.decrypt(enc_data)
-                return decrypted.decode('utf-8')
+                
+                # Parse Payload Type
+                type_byte = decrypted[0]
+                content = decrypted[1:]
+                
+                if type_byte == 1:
+                    # File: [FnameLen(2)] [Fname] [FileBytes]
+                    fname_len = int.from_bytes(content[:2], byteorder='big')
+                    filename = content[2:2+fname_len].decode('utf-8')
+                    file_data = content[2+fname_len:]
+                    return {"type": "file", "filename": filename, "data": file_data}
+                else:
+                    return {"type": "text", "message": content.decode('utf-8')}
+
             except Exception as e:
-                 return f"Decryption Failed: {str(e)}"
+                 return {"type": "error", "message": f"Decryption Failed: {str(e)}"}
         else:
             try:
-                return extracted_data.decode('utf-8')
+                # No password, try to parse directly
+                type_byte = extracted_data[0]
+                content = extracted_data[1:]
+                if type_byte == 1:
+                     fname_len = int.from_bytes(content[:2], byteorder='big')
+                     filename = content[2:2+fname_len].decode('utf-8')
+                     file_data = content[2+fname_len:]
+                     return {"type": "file", "filename": filename, "data": file_data}
+                elif type_byte == 0:
+                     return {"type": "text", "message": content.decode('utf-8')}
+                else:
+                     # Legacy fallback (v1 used raw bytes)
+                     return {"type": "text", "message": extracted_data.decode('utf-8')}
             except:
-                return extracted_data.hex() # Fallback if binary
+                return {"type": "error", "message": "Failed to parse data"}
